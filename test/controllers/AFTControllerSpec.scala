@@ -17,7 +17,7 @@
 package controllers
 
 import audit.{AuditService, FileAftReturnSchemaValidator}
-import connectors.AFTConnector
+import connectors.{AFTConnector, ReturnAlreadySubmittedException}
 import models._
 import models.enumeration.JourneyType
 import org.mockito.ArgumentMatchers.any
@@ -107,16 +107,29 @@ class AFTControllerSpec extends AsyncWordSpec with Matchers with MockitoSugar wi
   }
 
   "fileReturnSrn" must {
-    "return OK when valid response from DES" in {
+    "return OK and the unwrapped filing result to the frontend after HIP creates a return" in {
       val controller = application.injector.instanceOf[AFTController]
+      val filed = Json.obj("processingDate" -> "2026-01-01T00:00:00Z", "formBundleNumber" -> "123456789012")
 
       when(mockAftConnector.fileAFTReturn(any(), any(), any())(any(), any(), any()))
-        .thenReturn(Future.successful(HttpResponse(OK, fileAFTUaRequestJson.toString)))
+        .thenReturn(Future.successful(HttpResponse(CREATED, filed.toString)))
       when(mockAftOverviewCacheRepository.remove(any())(any())).thenReturn(Future.successful(true))
       when(mockSubmitAftReturnCacheRepository.insertLockData(any(), any(), any())).thenReturn(Future.successful(true))
       val result = controller.fileReturnSrn(journeyType, srn, true)(fakeRequest.withJsonBody(fileAFTUaRequestJson).withHeaders(
         newHeaders = "pstr" -> pstr))
       status(result) `mustBe` OK
+      contentAsString(result) mustBe filed.toString
+    }
+
+    "return NO CONTENT when HIP reports an already submitted return" in {
+      val controller = application.injector.instanceOf[AFTController]
+      when(mockAftConnector.fileAFTReturn(any(), any(), any())(any(), any(), any()))
+        .thenReturn(Future.failed(new ReturnAlreadySubmittedException))
+      when(mockAftOverviewCacheRepository.remove(any())(any())).thenReturn(Future.successful(true))
+      when(mockSubmitAftReturnCacheRepository.insertLockData(any(), any(), any())).thenReturn(Future.successful(true))
+
+      val result = controller.fileReturnSrn(journeyType, srn, true)(fakeRequest.withJsonBody(fileAFTUaRequestJson).withHeaders("pstr" -> pstr))
+      status(result) mustBe NO_CONTENT
     }
 
     "return OK when valid response (full Payload) from DES" in {

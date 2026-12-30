@@ -25,7 +25,7 @@ case class AFTSubmitterDetails(submitterType: String, submitterName: String, sub
 object AFTSubmitterDetails {
   implicit val formats: Format[AFTSubmitterDetails] = Json.format[AFTSubmitterDetails]
 
-  implicit val readAftDetailsFromIF: Reads[AFTSubmitterDetails] = Reads { json =>
+  val readAftDetailsFromHip: Reads[AFTSubmitterDetails] = Reads { json =>
     for {
       submitterType <- (json \ "aftDeclarationDetails" \ "submittedBy").validate[String]
       submitterName <- (json \ "aftDeclarationDetails" \ "submitterName").validate[String]

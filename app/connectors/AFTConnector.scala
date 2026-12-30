@@ -32,7 +32,10 @@ import uk.gov.hmrc.http.client.HttpClientV2
 import utils.HttpResponseHelper
 
 import java.net.URL
+import java.time.Instant
 import scala.concurrent.{ExecutionContext, Future}
+
+final class ReturnAlreadySubmittedException extends HttpException("AFT return already submitted", UNPROCESSABLE_ENTITY)
 
 class AFTConnector @Inject()(
                               httpClient2: HttpClientV2,
@@ -48,36 +51,35 @@ class AFTConnector @Inject()(
     with HttpResponseHelper {
 
   private val logger = Logger(classOf[AFTConnector])
+  private val alreadySubmittedCodes = Set("004", "161")
+  private val filingResponse = Reads[JsObject] { json =>
+    for {
+      success <- (json \ "success").validate[JsObject]
+      _ <- (success \ "processingDate").validate[Instant]
+    } yield success
+  }
 
   def fileAFTReturn(pstr: String, journeyType: String, data: JsValue)
                    (implicit headerCarrier: HeaderCarrier, ec: ExecutionContext, request: RequestHeader): Future[HttpResponse] = {
-    val fileAFTReturnURL = url"${config.fileAFTReturnURL.format(pstr)}"
-    logger.debug("File AFT return (IF) called - URL:" + fileAFTReturnURL)
-    val header = integrationFrameworkHeader
-    if (aftService.isChargeZeroedOut(data)) {
-      httpPostRequest(fileAFTReturnURL, data, journeyType, header) andThen
-        fileAFTReturnAuditService.sendFileAFTReturnAuditEvent(pstr, journeyType, data) andThen
-        fileAFTReturnAuditService.sendFileAFTReturnWhereOnlyOneChargeWithNoValueAuditEvent(pstr, journeyType, data)
-    } else {
-      httpPostRequest(fileAFTReturnURL, data, journeyType, header) andThen
-        fileAFTReturnAuditService.sendFileAFTReturnAuditEvent(pstr, journeyType, data)
-    }
-  }
-
-  private def httpPostRequest(url: URL, data: JsValue, journeyType: String, header: Seq[(String, String)]) (implicit hc: HeaderCarrier, ec: ExecutionContext) =
-    httpClient2.post(url).withBody(data).setHeader(header *).execute[HttpResponse] map {
-      response =>
+    val fileUrl = url"${config.fileAFTReturnURL}/$pstr"
+    val zeroedOut = aftService.isChargeZeroedOut(data)
+    val result = httpClient2.post(fileUrl)
+      .withBody(data)
+      .setHeader(headerUtils.hipHeaders *)
+      .transform(_.withRequestTimeout(config.hipTimeout))
+      .execute[HttpResponse].map { response =>
         response.status match {
-          case OK => response
-          case FORBIDDEN if response.body.contains("RETURN_ALREADY_SUBMITTED") => response
-          case _ => handleErrorResponse("POST", url.toString, journeyType)(response)
+          case CREATED =>
+            val success = response.json.as(filingResponse)
+            HttpResponse(CREATED, Json.stringify(success))
+          case UNPROCESSABLE_ENTITY if hipErrorCode(response, "error").exists(alreadySubmittedCodes) =>
+            throw new ReturnAlreadySubmittedException
+          case _ => handleErrorResponse("POST", fileUrl.toString, journeyType)(response)
         }
-    }
+      } andThen fileAFTReturnAuditService.sendFileAFTReturnAuditEvent(pstr, journeyType, data)
 
-  private def integrationFrameworkHeader: Seq[(String, String)] = {
-    Seq("Environment" -> config.integrationframeworkEnvironment,
-      "Authorization" -> config.integrationframeworkAuthorization,
-      "Content-Type" -> "application/json", "CorrelationId" -> headerUtils.getCorrelationId)
+    if (zeroedOut) result.andThen(fileAFTReturnAuditService.sendFileAFTReturnWhereOnlyOneChargeWithNoValueAuditEvent(pstr, journeyType, data))
+    else result
   }
 
   //scalastyle:off cyclomatic.complexity
@@ -88,7 +90,7 @@ class AFTConnector @Inject()(
 
     logger.debug("Get overview (IF) called - URL:" + getAftVersionUrl)
 
-    httpClient2.get(getAftVersionUrl).setHeader(integrationFrameworkHeader *).execute[HttpResponse].map { response =>
+    httpClient2.get(getAftVersionUrl).setHeader(headerUtils.integrationFrameworkHeader *).execute[HttpResponse].map { response =>
       response.status match {
         case OK =>
           Json.parse(response.body).validate[Seq[AFTOverview]](Reads.seq(AFTOverview.rds)) match {
@@ -118,52 +120,32 @@ class AFTConnector @Inject()(
     }
   }
 
+  private def fetchAftDetails(detailsUrl: URL)(implicit hc: HeaderCarrier, ec: ExecutionContext): Future[JsValue] =
+    httpClient2.get(detailsUrl)
+      .setHeader(headerUtils.hipHeaders *)
+      .transform(_.withRequestTimeout(config.hipTimeout))
+      .execute[HttpResponse].map { response =>
+        response.status match {
+          case OK => (response.json \ "success").as[JsObject]
+          case UNPROCESSABLE_ENTITY if hipErrorCode(response, "error").contains("103") =>
+            throw new NotFoundException("AFT return not found")
+          case _ => handleErrorResponse("GET", detailsUrl.toString)(response)
+        }
+      }
+
   def getAftDetails(pstr: String, startDate: String, aftVersion: String)
                    (implicit headerCarrier: HeaderCarrier, ec: ExecutionContext, request: RequestHeader): Future[JsValue] = {
 
-    val getAftUrl = url"${config.getAftDetailsUrl.format(pstr)}"
-    val headers: Seq[(String, String)] = integrationFrameworkHeader :+ "quarterStartDate" -> startDate :+ "aftVersion" -> aftVersion
-
-    logger.debug(s"GET AFT DETAILS CALLED (IF): aftVersion: $aftVersion and full headers: $headers")
-
-    implicit val hc: HeaderCarrier = headerCarrier.withExtraHeaders(headers = headers *)
-
-
-    logger.debug(s"GET AFT DETAILS CALLED (IF): HC other headers = " +
-      s"${hc.otherHeaders} and HC extra headers = ${hc.extraHeaders} and request headers = ${request.headers}")
-
-    logger.warn(s"getAftDetails from (IF) started for version: $aftVersion")
-    val res = httpClient2
-      .get(getAftUrl)(hc)
-      .setHeader(headers *)
-      .transform(_.withRequestTimeout(config.ifsTimeout))
-      .execute[HttpResponse].map{ response =>
-        response.status match {
-          case OK => Json.parse(response.body)
-          case _ => handleErrorResponse("GET", getAftUrl.toString)(response)
-        }
-      } andThen aftDetailsAuditEventService.sendAFTDetailsAuditEvent(pstr, startDate)
-    logger.warn(s"getAftDetails from (IF) finished for version: $aftVersion")
-    res
+    val detailsUrl = url"${config.getAftDetailsUrl}/$pstr?quarterStartDate=$startDate&aftVersion=$aftVersion"
+    fetchAftDetails(detailsUrl).andThen(aftDetailsAuditEventService.sendAFTDetailsAuditEvent(pstr, startDate))
   }
 
   def getAftDetails(pstr: String, fbNumber: String)
                    (implicit headerCarrier: HeaderCarrier, ec: ExecutionContext, request: RequestHeader): Future[Option[JsValue]] = {
 
-    val getAftUrl = url"${config.getAftDetailsUrl.format(pstr)}"
-    val headers = integrationFrameworkHeader :+ "fbNumber" -> fbNumber
-    implicit val hc: HeaderCarrier = headerCarrier.withExtraHeaders(headers = headers *)
-    httpClient2
-      .get(getAftUrl)(hc)
-      .setHeader(headers *)
-      .transform(_.withRequestTimeout(config.ifsTimeout))
-      .execute[HttpResponse].map {
-      response =>
-        response.status match {
-          case OK => Some(Json.parse(response.body))
-          case NOT_FOUND | FORBIDDEN => None
-          case _ => handleErrorResponse("GET", getAftUrl.toString)(response)
-        }
+    val detailsUrl = url"${config.getAftDetailsUrl}/$pstr?fbNumber=$fbNumber"
+    fetchAftDetails(detailsUrl).map(Some(_)).recover {
+      case _: NotFoundException => None
     } andThen aftDetailsAuditEventService.sendOptionAFTDetailsAuditEvent(pstr, fbNumber)
   }
 
@@ -173,7 +155,7 @@ class AFTConnector @Inject()(
     val getAftVersionUrl = url"${config.getAftVersionUrl.format(pstr, startDate)}"
 
     logger.warn(s"getAftVersions from (IF) started")
-    val res = httpClient2.get(getAftVersionUrl).setHeader(integrationFrameworkHeader *).execute[HttpResponse].map {
+    val res = httpClient2.get(getAftVersionUrl).setHeader(headerUtils.integrationFrameworkHeader *).execute[HttpResponse].map {
       response =>
         response.status match {
           case OK =>

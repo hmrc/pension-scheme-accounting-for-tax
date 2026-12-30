@@ -91,9 +91,8 @@ object SchemeFSDetailReadsSpec {
     )
   )
 
-  private def schemeFSMaxSeqResponseJson(chargeType: String, inhibitRefundSignal: Boolean): JsValue = Json.obj(
-    "accountHeaderDetails" -> Json.obj("inhibitRefundSignal" -> inhibitRefundSignal),
-    "documentHeaderDetails" -> Json.arr(
+  private def schemeFSMaxSeqResponseJson(chargeType: String, inhibitRefundSignal: Boolean): JsValue = {
+    val documents = Json.arr(
       Json.obj(
         "chargeReference" -> "XY002610150184",
         "chargeType" -> s"$chargeType",
@@ -141,7 +140,12 @@ object SchemeFSDetailReadsSpec {
         )
       )
     )
-  )
+    val statement = Json.obj(
+      "accountHeaderDetails" -> Json.obj("inhibitRefundSignal" -> inhibitRefundSignal),
+      "documentHeaderDetails" -> documents
+    )
+    Json.obj("success" -> Json.arr(statement))
+  }
 
   private def schemeFSModelMax = SchemeFSDetail(
     index = 0,

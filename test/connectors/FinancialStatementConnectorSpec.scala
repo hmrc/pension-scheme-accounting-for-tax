@@ -30,7 +30,7 @@ import play.api.http.Status
 import play.api.http.Status._
 import play.api.inject.bind
 import play.api.inject.guice.GuiceableModule
-import play.api.libs.json.{JsValue, Json}
+import play.api.libs.json.{JsResultException, JsValue, Json}
 import play.api.mvc.RequestHeader
 import play.api.test.FakeRequest
 import repository._
@@ -48,7 +48,8 @@ class FinancialStatementConnectorSpec extends AsyncWordSpec with Matchers with W
   private implicit lazy val hc: HeaderCarrier = HeaderCarrier()
   private implicit lazy val rh: RequestHeader = FakeRequest("", "")
 
-  override protected def portConfigKey: String = "microservice.services.if-hod.port"
+  override protected def portConfigKey: String = "microservice.services.hip.port"
+  override protected def additionalConfig: Map[String, Any] = Map("microservice.services.hip.timeout" -> "1s")
 
   private val mockAuditService = mock[AuditService]
   private val mockAftService = mock[AFTService]
@@ -69,8 +70,12 @@ class FinancialStatementConnectorSpec extends AsyncWordSpec with Matchers with W
 
   private val psaId = "test-psa-id"
   private val pstr = "test-pstr"
-  private val getPsaFSMaxUrl = s"/pension-online/financial-statements/psaid/$psaId?dataset=maximum"
-  private val getSchemeFSMaxUrl = s"/pension-online/financial-statements/pstr/$pstr?dataset=maximum"
+  private val getPsaFSMaxUrl = s"/RESTAdapter/pension-online/financial-statements/psaid/$psaId?dataset=maximum"
+  private val getSchemeFSMaxUrl = s"/RESTAdapter/pension-online/financial-statements/pstr/$pstr?dataset=maximum"
+
+  private def businessError(code: String) = aResponse().withStatus(UNPROCESSABLE_ENTITY).withBody(
+    Json.obj("errors" -> Json.obj("processingDate" -> "2026-01-01T00:00:00Z", "code" -> code, "text" -> "Business error")).toString()
+  )
 
   override def beforeEach(): Unit = {
 
@@ -81,9 +86,11 @@ class FinancialStatementConnectorSpec extends AsyncWordSpec with Matchers with W
 
   "getPsaFS" must {
 
-    "return user answer json when successful response returned from ETMP" in {
+    "read a HIP maximum response from the success array" in {
       server.stubFor(
         get(urlEqualTo(getPsaFSMaxUrl))
+          .withHeader("Authorization", equalTo("Basic bG9jYWw6bG9jYWw="))
+          .withHeader("X-Transmitting-System", equalTo("HIP"))
           .willReturn(
             ok
               .withHeader("Content-Type", "application/json")
@@ -93,6 +100,26 @@ class FinancialStatementConnectorSpec extends AsyncWordSpec with Matchers with W
       connector.getPsaFS(psaId).map { response =>
         response `mustBe` psaModelMax
       }
+    }
+
+    "reject an unwrapped maximum statement" in {
+      server.stubFor(get(urlEqualTo(getPsaFSMaxUrl)).willReturn(okJson(psaStatement.toString())))
+
+      recoverToSucceededIf[JsResultException](connector.getPsaFS(psaId))
+    }
+
+    "reject an empty HIP maximum response" in {
+      server.stubFor(get(urlEqualTo(getPsaFSMaxUrl)).willReturn(okJson("""{"success":[]}""")))
+
+      recoverToSucceededIf[JsResultException](connector.getPsaFS(psaId))
+    }
+
+    "reject a HIP maximum response containing a statement with no documents" in {
+      val emptyStatement = psaStatement ++ Json.obj("documentHeaderDetails" -> Json.arr())
+      val body = Json.obj("success" -> Json.arr(psaStatement, emptyStatement))
+      server.stubFor(get(urlEqualTo(getPsaFSMaxUrl)).willReturn(okJson(body.toString())))
+
+      recoverToSucceededIf[JsResultException](connector.getPsaFS(psaId))
     }
 
     "send the GetPsaFS audit event when ETMP has returned OK" in {
@@ -128,6 +155,18 @@ class FinancialStatementConnectorSpec extends AsyncWordSpec with Matchers with W
       } map { errorResponse =>
         errorResponse.responseCode `mustBe` BAD_REQUEST
         errorResponse.message must include("INVALID_PSTR")
+      }
+    }
+
+    "return an empty PSA statement for HIP code 114" in {
+      server.stubFor(get(urlEqualTo(getPsaFSMaxUrl)).willReturn(businessError("114")))
+      connector.getPsaFS(psaId).map(_ mustBe PsaFS(inhibitRefundSignal = false, Seq.empty))
+    }
+
+    "propagate an invalid PSA ID rather than returning an empty statement" in {
+      server.stubFor(get(urlEqualTo(getPsaFSMaxUrl)).willReturn(businessError("046")))
+      recoverToExceptionIf[UpstreamErrorResponse](connector.getPsaFS(psaId)).map {
+        _.statusCode mustBe UNPROCESSABLE_ENTITY
       }
     }
 
@@ -183,7 +222,7 @@ class FinancialStatementConnectorSpec extends AsyncWordSpec with Matchers with W
 
   "getSchemeFS" must {
 
-    "return maximum answer json when successful response returned from ETMP " in {
+    "read a HIP maximum response from the success array" in {
 
 
       when(mockRepo.get(eqTo(s"schemeFS-$pstr"))(any()))
@@ -194,6 +233,8 @@ class FinancialStatementConnectorSpec extends AsyncWordSpec with Matchers with W
 
       server.stubFor(
         get(urlEqualTo(getSchemeFSMaxUrl))
+          .withHeader("Authorization", equalTo("Basic bG9jYWw6bG9jYWw="))
+          .withHeader("X-Transmitting-System", equalTo("HIP"))
           .willReturn(
             ok
               .withHeader("Content-Type", "application/json")
@@ -204,6 +245,33 @@ class FinancialStatementConnectorSpec extends AsyncWordSpec with Matchers with W
       connector.getSchemeFS(pstr).map { response =>
         response mustBe schemeFSWrapperModel
       }
+    }
+
+    "combine HIP maximum entries before indexing charges and linking interest, then cache the result" in {
+      val cacheKey = s"schemeFS-$pstr"
+      when(mockRepo.get(eqTo(cacheKey))(any())).thenReturn(Future.successful(None))
+      when(mockRepo.save(any(), any())(any())).thenReturn(Future.successful(()))
+
+      val statements = schemeFSMaxSeqJson.as[Seq[JsValue]].zipWithIndex.map { case (charge, index) =>
+        Json.obj(
+          "accountHeaderDetails" -> Json.obj("inhibitRefundSignal" -> (index == 1)),
+          "documentHeaderDetails" -> Json.arr(charge)
+        )
+      }
+      val body = Json.obj("success" -> statements)
+      server.stubFor(get(urlEqualTo(getSchemeFSMaxUrl)).willReturn(okJson(body.toString())))
+
+      connector.getSchemeFS(pstr).map { response =>
+        verify(mockRepo).save(eqTo(cacheKey), eqTo(Json.toJson(schemeFSWrapperModel)))(any())
+        response mustBe schemeFSWrapperModel
+      }
+    }
+
+    "return an empty scheme statement for HIP code 114" in {
+      when(mockRepo.get(any())(any())).thenReturn(Future.successful(None))
+      when(mockRepo.save(any(), any())(any())).thenReturn(Future.successful(()))
+      server.stubFor(get(urlEqualTo(getSchemeFSMaxUrl)).willReturn(businessError("114")))
+      connector.getSchemeFS(pstr).map(_ mustBe SchemeFS(inhibitRefundSignal = false, Seq.empty))
     }
 
     "timeout when ETMP takes too long to respond" in {
@@ -501,8 +569,11 @@ object FinancialStatementConnectorSpec {
     )
   )
 
-  private val psaFSWrapperResponseMax: JsValue = Json.obj("accountHeaderDetails" -> Json.obj("inhibitRefundSignal" -> true)) ++
-    Json.obj("documentHeaderDetails" -> psaFSMaxResponse)
+  private val psaStatement = Json.obj(
+    "accountHeaderDetails" -> Json.obj("inhibitRefundSignal" -> true),
+    "documentHeaderDetails" -> psaFSMaxResponse
+  )
+  private val psaFSWrapperResponseMax = Json.obj("success" -> Json.arr(psaStatement))
 
   private val schemeFSMaxSeqJson: JsValue = Json.arr(
     Json.obj(
@@ -624,7 +695,10 @@ object FinancialStatementConnectorSpec {
 
   private val schemeFSWrapperModel: SchemeFS = SchemeFS(inhibitRefundSignal = true, schemeFSMaxSeqModel)
 
-  private val schemeFSWrapperResponseMax: JsValue = Json.obj("accountHeaderDetails" -> Json.obj("inhibitRefundSignal" -> true)) ++
-    Json.obj("documentHeaderDetails" -> schemeFSMaxSeqJson)
+  private val schemeStatement = Json.obj(
+    "accountHeaderDetails" -> Json.obj("inhibitRefundSignal" -> true),
+    "documentHeaderDetails" -> schemeFSMaxSeqJson
+  )
+  private val schemeFSWrapperResponseMax = Json.obj("success" -> Json.arr(schemeStatement))
 }
 

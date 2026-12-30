@@ -157,12 +157,10 @@ object SchemeFS {
       }
     }
 
-    (
-      (JsPath \ "accountHeaderDetails").read((JsPath \ "inhibitRefundSignal").read[Boolean]) and
-        (JsPath \ "documentHeaderDetails").read(Reads.seq(rdsSchemeFSDetailMax))
-      ) (
-      (inhibitRefundSignal, seqSchemeFSDetail) => SchemeFS(inhibitRefundSignal, transformExtraFields(seqSchemeFSDetail))
-    )
+    FinancialStatementReads.maximum(rdsSchemeFSDetailMax).map {
+      case (inhibitRefundSignal, seqSchemeFSDetail) =>
+        SchemeFS(inhibitRefundSignal, transformExtraFields(seqSchemeFSDetail))
+    }
   }
 
 

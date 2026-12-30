@@ -20,6 +20,8 @@ import play.api.Logger
 import play.api.http.Status._
 import uk.gov.hmrc.http._
 
+import scala.util.Try
+
 trait HttpResponseHelper extends HttpErrorFunctions {
 
   implicit val httpResponseReads: HttpReads[HttpResponse] = new HttpReads[HttpResponse] {
@@ -27,6 +29,9 @@ trait HttpResponseHelper extends HttpErrorFunctions {
   }
 
   private val logger = Logger(classOf[HttpResponseHelper])
+
+  protected def hipErrorCode(response: HttpResponse, envelope: String): Option[String] =
+    Try(response.json).toOption.flatMap(json => (json \ envelope \ "code").asOpt[String])
 
   def handleErrorResponse(httpMethod: String, url: String, args: String*)(response: HttpResponse): Nothing =
     response.status match {

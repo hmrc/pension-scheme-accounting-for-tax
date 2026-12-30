@@ -17,7 +17,7 @@
 package controllers
 
 import audit.FileAFTReturnAuditService
-import connectors.AFTConnector
+import connectors.{AFTConnector, ReturnAlreadySubmittedException}
 import models.enumeration.JourneyType
 import models.enumeration.JourneyType.{AFT_COMPILE_RETURN, AFT_SUBMIT_RETURN}
 import models.{AFTSubmitterDetails, AFTVersion, SchemeReferenceNumber, VersionsWithSubmitter}
@@ -107,6 +107,8 @@ class AFTController @Inject()(
 
                     def filingAftReturn = aftConnector.fileAFTReturn(pstr, journeyType.toString, dataToBeSendToETMP).map { response =>
                       Ok(response.body)
+                    }.recover {
+                      case _: ReturnAlreadySubmittedException => NoContent
                     }
 
                     journeyType match {
@@ -276,7 +278,7 @@ class AFTController @Inject()(
   private def detailsJsLogic(js: JsValue, version: AFTVersion): VersionsWithSubmitter = {
     import models.AFTSubmitterDetails._
     logger.warn(s"detailsJsLogic started for: ${version.reportVersion}")
-    val transform = js.validate[AFTSubmitterDetails](readAftDetailsFromIF) match {
+    val transform = js.validate[AFTSubmitterDetails](readAftDetailsFromHip) match {
       case JsSuccess(subDetails, _) => VersionsWithSubmitter(version, Some(subDetails))
       case JsError(_) => VersionsWithSubmitter(version, None)
     }
