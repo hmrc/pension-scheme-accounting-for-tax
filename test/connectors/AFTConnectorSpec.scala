@@ -30,7 +30,7 @@ import play.api.http.Status
 import play.api.http.Status._
 import play.api.inject.bind
 import play.api.inject.guice.GuiceableModule
-import play.api.libs.json.Json
+import play.api.libs.json.{JsResultException, Json}
 import play.api.mvc.RequestHeader
 import play.api.test.FakeRequest
 import repository._
@@ -42,14 +42,15 @@ import java.time.LocalDate
 
 class AFTConnectorSpec extends AsyncWordSpec with Matchers with WireMockHelper with JsonFileReader with MockitoSugar { // scalastyle:off magic.number
 
-  private implicit lazy val hc: HeaderCarrier = HeaderCarrier()
+  private implicit lazy val hc: HeaderCarrier = HeaderCarrier(authorization = Some(Authorization("Bearer inbound")))
   private implicit lazy val rh: RequestHeader = FakeRequest("", "")
 
-  override protected def portConfigKey: String = "microservice.services.if-hod.port"
+  override protected def portConfigKey: String = "microservice.services.hip.port"
+  override protected def additionalConfig: Map[String, Any] =
+    Map("microservice.services.if-hod.port" -> server.port())
 
   private val mockAuditService = mock[AuditService]
   private val mockAftService = mock[AFTService]
-  private val mockHeaderUtils = mock[HeaderUtils]
 
   private lazy val connector: AFTConnector = injector.instanceOf[AFTConnector]
 
@@ -57,7 +58,6 @@ class AFTConnectorSpec extends AsyncWordSpec with Matchers with WireMockHelper w
     Seq(
       bind[AuditService].toInstance(mockAuditService),
       bind[AFTService].toInstance(mockAftService),
-      bind[HeaderUtils].toInstance(mockHeaderUtils),
       bind[AftBatchedDataCacheRepository].toInstance(mock[AftBatchedDataCacheRepository]),
       bind[AftOverviewCacheRepository].toInstance(mock[AftOverviewCacheRepository]),
       bind[FileUploadReferenceCacheRepository].toInstance(mock[FileUploadReferenceCacheRepository]),
@@ -69,11 +69,13 @@ class AFTConnectorSpec extends AsyncWordSpec with Matchers with WireMockHelper w
   private val pstr = "test-pstr"
   private val startDt = "2020-01-01"
   private val endDate = "2021-06-30"
-  private val aftSubmitUrl = s"/pension-online/$pstr/aft/return"
-  private val getAftDetailsUrl = s"/pension-online/$pstr/aft/details"
+  private val aftSubmitUrl = s"/RESTAdapter/pension-online/aft/return/$pstr"
+  private val getAftDetailsUrl = s"/RESTAdapter/pension-online/aft/details/$pstr"
+  private val byQuarterUrl = s"$getAftDetailsUrl?quarterStartDate=$startDt&aftVersion=001"
+  private val fbNumber = "123456789012"
+  private val byFormBundleUrl = s"$getAftDetailsUrl?fbNumber=$fbNumber"
 
   private val getAftOverviewUrl = s"/pension-online/reports/overview/pods/$pstr/AFT?fromDate=$startDt&toDate=$endDate"
-  private val testCorrelationId = "testCorrelationId"
   private val overview1 = AFTOverview(LocalDate.of(2020, 4, 1), LocalDate.of(2020, 6, 30),
     tpssReportPresent = false,
     Some(AFTOverviewVersion(3, submittedVersionAvailable = false, compiledVersionAvailable = true)))
@@ -83,84 +85,175 @@ class AFTConnectorSpec extends AsyncWordSpec with Matchers with WireMockHelper w
   private val aftOverview = Seq(overview1, overview2)
   private val journeyType = JourneyType.AFT_SUBMIT_RETURN.toString
 
-  override def beforeAll(): Unit = {
-    when(mockHeaderUtils.getCorrelationId).thenReturn(testCorrelationId)
-    super.beforeAll()
-  }
-
+  private def businessError(code: String) = aResponse().withStatus(UNPROCESSABLE_ENTITY).withBody(
+    Json.obj("error" -> Json.obj("processingDate" -> "2026-01-01T00:00:00Z", "code" -> code, "text" -> "Business error")).toString()
+  )
 
   "get aft details" must {
 
-    "return successfully when ETMP has returned OK when original aftVersion header in header carrier" in {
-      val hc: HeaderCarrier = HeaderCarrier()
-      val response = Json.obj("test" -> "value")
+    val details = Json.obj(
+      "aftDetails" -> Json.obj("aftStatus" -> "Submitted", "aftVersion" -> "001", "quarterStartDate" -> startDt),
+      "schemeDetails" -> Json.obj("pstr" -> pstr),
+      "chargeDetails" -> Json.obj()
+    )
+    val hipResponse = Json.obj("success" -> details)
+
+    "return the details inside success when looking up a quarter and version" in {
       server.stubFor(
-        get(urlEqualTo(getAftDetailsUrl))
-          .withHeader("aftVersion", equalTo("001"))
-          .willReturn(
-            ok.withBody(Json.stringify(response))
-          )
+        get(urlEqualTo(byQuarterUrl))
+          .withHeader("Authorization", equalTo("Basic bG9jYWw6bG9jYWw="))
+          .withHeader("quarterStartDate", absent())
+          .withHeader("aftVersion", absent())
+          .willReturn(okJson(hipResponse.toString()))
       )
 
-      connector.getAftDetails(pstr, startDt, "001")(headerCarrier = hc, implicitly, implicitly) map { jsValue =>
-        jsValue `mustBe` response
+      connector.getAftDetails(pstr, startDt, "001").map(_ mustBe details)
+    }
+
+    "return the details inside success when looking up a form bundle number" in {
+      server.stubFor(
+        get(urlEqualTo(byFormBundleUrl))
+          .withHeader("fbNumber", absent())
+          .willReturn(okJson(hipResponse.toString()))
+      )
+
+      connector.getAftDetails(pstr, fbNumber).map(_ mustBe Some(details))
+    }
+
+    "reject a 200 response missing the success wrapper" in {
+      server.stubFor(get(urlEqualTo(byQuarterUrl)).willReturn(okJson(details.toString())))
+
+      recoverToSucceededIf[JsResultException](connector.getAftDetails(pstr, startDt, "001"))
+    }
+
+    "reject a non-object success value on a form bundle lookup" in {
+      server.stubFor(get(urlEqualTo(byFormBundleUrl)).willReturn(okJson("""{"success":[]}""")))
+
+      recoverToSucceededIf[JsResultException](connector.getAftDetails(pstr, fbNumber))
+    }
+
+    "report a missing return for code 103 on a quarter lookup" in {
+      server.stubFor(get(urlEqualTo(byQuarterUrl)).willReturn(businessError("103")))
+      recoverToSucceededIf[NotFoundException](connector.getAftDetails(pstr, startDt, "001"))
+    }
+
+    "return None for code 103 on a form bundle lookup" in {
+      server.stubFor(get(urlEqualTo(byFormBundleUrl)).willReturn(businessError("103")))
+      connector.getAftDetails(pstr, fbNumber).map(_ mustBe None)
+    }
+
+    "propagate forbidden access on a form bundle lookup" in {
+      server.stubFor(get(urlEqualTo(byFormBundleUrl)).willReturn(forbidden()))
+      recoverToExceptionIf[UpstreamErrorResponse](connector.getAftDetails(pstr, fbNumber)).map {
+        _.statusCode mustBe FORBIDDEN
+      }
+    }
+
+    "propagate other business errors on a form bundle lookup" in {
+      server.stubFor(get(urlEqualTo(byFormBundleUrl)).willReturn(businessError("049")))
+      recoverToExceptionIf[UpstreamErrorResponse](connector.getAftDetails(pstr, fbNumber)).map {
+        _.statusCode mustBe UNPROCESSABLE_ENTITY
       }
     }
   }
 
   "fileAFTReturn" must {
 
-    "return successfully when ETMP has returned OK" in {
+    val successResponse = Json.obj("processingDate" -> "2026-01-01T00:00:00Z", "formBundleNumber" -> fbNumber)
+    val hipResponse = Json.obj("success" -> successResponse)
+
+    "send the HIP headers and return the unwrapped 201 response" in {
       val data = Json.obj(fields = "Id" -> "value")
       server.stubFor(
         post(urlEqualTo(aftSubmitUrl))
+          .withHeader("Authorization", equalTo("Basic bG9jYWw6bG9jYWw="))
+          .withHeader("Content-Type", containing("application/json"))
+          .withHeader("correlationid", matching("[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}"))
+          .withHeader("X-Originating-System", equalTo("MDTP"))
+          .withHeader("X-Transmitting-System", equalTo("HIP"))
+          .withHeader("X-Receipt-Date", matching("[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z"))
+          .withHeader("Environment", absent())
           .withRequestBody(equalTo(Json.stringify(data)))
-          .willReturn(
-            ok
-          )
+          .willReturn(aResponse().withStatus(CREATED).withBody(hipResponse.toString()))
       )
       when(mockAftService.isChargeZeroedOut(any())).thenReturn(false)
 
-      connector.fileAFTReturn(pstr, journeyType, data) map {
-        _.status `mustBe` OK
+      connector.fileAFTReturn(pstr, journeyType, data) map { response =>
+        response.status mustBe CREATED
+        response.json mustBe successResponse
       }
     }
 
-    "send the FileAftReturn audit event when ETMP has returned OK" in {
+    "reject a 201 without a success object" in {
+      server.stubFor(post(urlEqualTo(aftSubmitUrl)).willReturn(aResponse().withStatus(CREATED).withBody("{}")))
+      recoverToSucceededIf[JsResultException](connector.fileAFTReturn(pstr, journeyType, Json.obj()))
+    }
+
+    "reject a 201 missing the processing date" in {
+      server.stubFor(post(urlEqualTo(aftSubmitUrl)).willReturn(aResponse().withStatus(CREATED).withBody("""{"success":{}}""")))
+      recoverToSucceededIf[JsResultException](connector.fileAFTReturn(pstr, journeyType, Json.obj()))
+    }
+
+    "accept a processing date without the optional form bundle number" in {
+      val processingDateOnly = successResponse - "formBundleNumber"
+      val body = Json.obj("success" -> processingDateOnly)
+      server.stubFor(post(urlEqualTo(aftSubmitUrl)).willReturn(aResponse().withStatus(CREATED).withBody(body.toString())))
+      connector.fileAFTReturn(pstr, journeyType, Json.obj()).map(_.json mustBe processingDateOnly)
+    }
+
+    Seq("004", "161").foreach { code =>
+      s"identify an already submitted return for HIP code $code" in {
+        server.stubFor(post(urlEqualTo(aftSubmitUrl)).willReturn(businessError(code)))
+        Mockito.reset(mockAuditService)
+        val data = Json.obj()
+        recoverToExceptionIf[ReturnAlreadySubmittedException](connector.fileAFTReturn(pstr, journeyType, data)).map { _ =>
+          val eventCaptor = ArgumentCaptor.forClass(classOf[FileAftReturn])
+          verify(mockAuditService).sendEvent(eventCaptor.capture())(any(), any())
+          eventCaptor.getValue mustBe FileAftReturn(pstr, journeyType, UNPROCESSABLE_ENTITY, data, None)
+        }
+      }
+    }
+
+    "propagate form bundle failure 003 as an error" in {
+      server.stubFor(post(urlEqualTo(aftSubmitUrl)).willReturn(businessError("003")))
+      recoverToExceptionIf[UpstreamErrorResponse](connector.fileAFTReturn(pstr, journeyType, Json.obj())).map {
+        _.statusCode mustBe UNPROCESSABLE_ENTITY
+      }
+    }
+
+    "audit the 201 status and unwrapped AFT response" in {
       Mockito.reset(mockAuditService)
       val data = Json.obj(fields = "Id" -> "value")
-      val successResponse = Json.obj("response" -> "success")
       server.stubFor(
         post(urlEqualTo(aftSubmitUrl))
           .withRequestBody(equalTo(Json.stringify(data)))
           .willReturn(
-            ok.withBody(Json.stringify(successResponse))
+            aResponse().withStatus(CREATED).withBody(hipResponse.toString())
           )
       )
       when(mockAftService.isChargeZeroedOut(any())).thenReturn(false)
       val eventCaptor = ArgumentCaptor.forClass(classOf[FileAftReturn])
       connector.fileAFTReturn(pstr, journeyType, data).map { _ =>
         verify(mockAuditService, times(1)).sendEvent(eventCaptor.capture())(any(), any())
-        eventCaptor.getValue mustEqual FileAftReturn(pstr, journeyType, Status.OK, data, Some(successResponse))
+        eventCaptor.getValue mustEqual FileAftReturn(pstr, journeyType, Status.CREATED, data, Some(successResponse))
       }
     }
 
-    "send the FileAFTReturnOneChargeAndNoValue audit event when ETMP has returned OK and true passed into method" in {
+    "audit the 201 status and unwrapped response for one charge with no value" in {
       Mockito.reset(mockAuditService)
       val data = Json.obj(fields = "Id" -> "value")
-      val successResponse = Json.obj("response" -> "success")
       server.stubFor(
         post(urlEqualTo(aftSubmitUrl))
           .withRequestBody(equalTo(Json.stringify(data)))
           .willReturn(
-            ok.withBody(Json.stringify(successResponse))
+            aResponse().withStatus(CREATED).withBody(hipResponse.toString())
           )
       )
       when(mockAftService.isChargeZeroedOut(any())).thenReturn(true)
-      val eventCaptor = ArgumentCaptor.forClass(classOf[FileAftReturn])
+      val eventCaptor = ArgumentCaptor.forClass(classOf[AuditEvent])
       connector.fileAFTReturn(pstr, journeyType, data).map { _ =>
         verify(mockAuditService, times(2)).sendEvent(eventCaptor.capture())(any(), any())
-        eventCaptor.getValue mustEqual FileAFTReturnOneChargeAndNoValue(pstr, journeyType, Status.OK, data, Some(successResponse))
+        eventCaptor.getValue mustEqual FileAFTReturnOneChargeAndNoValue(pstr, journeyType, Status.CREATED, data, Some(successResponse))
       }
     }
 

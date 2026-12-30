@@ -144,13 +144,10 @@ object PsaFS {
       }
     }
 
-    (
-      (JsPath \ "accountHeaderDetails").read((JsPath \ "inhibitRefundSignal").read[Boolean]) and
-        (JsPath \ "documentHeaderDetails").read(Reads.seq(rdsPsaFSDetailMax))
-    )(
-      (inhibitRefundSignal, seqPsaFSDetail) =>
+    FinancialStatementReads.maximum(rdsPsaFSDetailMax).map {
+      case (inhibitRefundSignal, seqPsaFSDetail) =>
         PsaFS(inhibitRefundSignal, transformExtraFields(seqPsaFSDetail))
-    )
+    }
   }
 }
 

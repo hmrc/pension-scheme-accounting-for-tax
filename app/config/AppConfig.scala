@@ -32,6 +32,10 @@ class AppConfig @Inject()(config: Configuration, servicesConfig: ServicesConfig,
   private val baseUrlPensionsScheme = servicesConfig.baseUrl(serviceName = "pensions-scheme")
 
   private val ifURL: String = servicesConfig.baseUrl(serviceName = "if-hod")
+  private val hipURL: String = servicesConfig.baseUrl(serviceName = "hip")
+  val hipClientId: String = config.get[String]("microservice.services.hip.clientId")
+  val hipSecret: String = config.get[String]("microservice.services.hip.secret")
+  val hipTimeout: Duration = config.get[Duration]("microservice.services.hip.timeout")
 
   lazy val desEnvironment: String = runModeConfiguration.getOptional[String]("microservice.services.des-hod.env").getOrElse("local")
   lazy val authorization: String = "Bearer " + runModeConfiguration.getOptional[String]("microservice.services.des-hod.authorizationToken").getOrElse("local")
@@ -52,17 +56,17 @@ class AppConfig @Inject()(config: Configuration, servicesConfig: ServicesConfig,
   lazy val minimalPsaDetailsUrl: String =
     s"${servicesConfig.baseUrl("pension-administrator")}${config.get[String]("serviceUrls.minimalPsaDetails")}"
 
-  val fileAFTReturnURL: String = s"$ifURL${config.get[String](path = "serviceUrls.file-aft-return")}"
+  val fileAFTReturnURL: String = s"$hipURL${config.get[String](path = "serviceUrls.file-aft-return")}"
 
   def getAftOverviewUrl = s"$ifURL${config.get[String](path = "serviceUrls.get-aft-overview")}"
 
-  def getAftDetailsUrl = s"$ifURL${config.get[String](path = "serviceUrls.get-aft-details")}"
+  def getAftDetailsUrl = s"$hipURL${config.get[String](path = "serviceUrls.get-aft-details")}"
 
   def getAftVersionUrl = s"$ifURL${config.get[String](path = "serviceUrls.get-aft-version")}"
 
-  def psaFinancialStatementMaxUrl = s"$ifURL${config.get[String](path = "serviceUrls.psa-financial-statement-max")}"
+  def psaFinancialStatementMaxUrl = s"$hipURL${config.get[String](path = "serviceUrls.psa-financial-statement-max")}"
 
-  def schemeFinancialStatementMaxUrl = s"$ifURL${config.get[String](path = "serviceUrls.scheme-financial-statement-max")}"
+  def schemeFinancialStatementMaxUrl = s"$hipURL${config.get[String](path = "serviceUrls.scheme-financial-statement-max")}"
 
   val checkAssociationUrl: String = s"$baseUrlPensionsScheme${runModeConfiguration.underlying.getString("serviceUrls.checkPsaAssociation")}"
 

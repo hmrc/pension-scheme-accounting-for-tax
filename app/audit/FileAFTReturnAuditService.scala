@@ -17,7 +17,6 @@
 package audit
 
 import com.google.inject.Inject
-import play.api.http.Status
 import play.api.libs.json._
 import play.api.mvc.RequestHeader
 import uk.gov.hmrc.http.{HttpException, HttpResponse, UpstreamErrorResponse}
@@ -30,7 +29,7 @@ class FileAFTReturnAuditService @Inject()(auditService: AuditService) {
   def sendFileAFTReturnAuditEvent(pstr: String, journeyType: String, data: JsValue)
                                  (implicit ec: ExecutionContext, request: RequestHeader): PartialFunction[Try[HttpResponse], Unit] = {
     case Success(httpResponse) =>
-      auditService.sendEvent(FileAftReturn(pstr, journeyType, Status.OK, data, Some(httpResponse.json)))
+      auditService.sendEvent(FileAftReturn(pstr, journeyType, httpResponse.status, data, Some(httpResponse.json)))
     case Failure(error: UpstreamErrorResponse) =>
       auditService.sendEvent(FileAftReturn(pstr, journeyType, error.statusCode, data, None))
     case Failure(error: HttpException) =>
@@ -41,7 +40,7 @@ class FileAFTReturnAuditService @Inject()(auditService: AuditService) {
                                                               (implicit ec: ExecutionContext,
                                                                request: RequestHeader): PartialFunction[Try[HttpResponse], Unit] = {
     case Success(httpResponse) =>
-      auditService.sendEvent(FileAFTReturnOneChargeAndNoValue(pstr, journeyType, Status.OK, data, Some(httpResponse.json)))
+      auditService.sendEvent(FileAFTReturnOneChargeAndNoValue(pstr, journeyType, httpResponse.status, data, Some(httpResponse.json)))
     case Failure(error: UpstreamErrorResponse) =>
       auditService.sendEvent(FileAFTReturnOneChargeAndNoValue(pstr, journeyType, error.statusCode, data, None))
     case Failure(error: HttpException) =>

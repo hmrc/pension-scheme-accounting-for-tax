@@ -100,9 +100,8 @@ object PsaFSReadsSpec {
       )
     ))
 
-  private def psaFSMaxSeqResponse(chargeType1: String, chargeType2: String, inhibitRefundSignal: Boolean): JsValue = Json.obj(
-    "accountHeaderDetails" -> Json.obj("inhibitRefundSignal" -> inhibitRefundSignal),
-    "documentHeaderDetails" -> Json.arr(
+  private def psaFSMaxSeqResponse(chargeType1: String, chargeType2: String, inhibitRefundSignal: Boolean): JsValue = {
+    val documents = Json.arr(
       Json.obj(
         "index" -> 1,
         "chargeReference" -> "XY002610150184",
@@ -152,7 +151,12 @@ object PsaFSReadsSpec {
         )
       )
     )
-  )
+    val statement = Json.obj(
+      "accountHeaderDetails" -> Json.obj("inhibitRefundSignal" -> inhibitRefundSignal),
+      "documentHeaderDetails" -> documents
+    )
+    Json.obj("success" -> Json.arr(statement))
+  }
 
   private def psaFSMaxModel(chargeType: String) = PsaFSDetail(
     index = 0,

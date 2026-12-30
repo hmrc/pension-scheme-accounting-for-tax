@@ -46,6 +46,22 @@ In your terminal, navigate to the relevant directory and enter `sbt run`.
 
 Access the Authority Wizard and login with the relevant enrolment details [here](http://localhost:9949/auth-login-stub/gg-sign-in)
 
+### HIP configuration
+
+AFT filing and details use EPID1876 v0.1.3. Scheme and PSA financial statements use EPID1878 v0.1.2.
+AFT overview and versions still use the Integration Framework.
+
+The local HIP target is `http://localhost:8202`. For other environments, configure `protocol`, `host`, `port`, `clientId`, `secret` and `timeout` under `microservice.services.hip`. Supply credentials through the environment's secure configuration. The four paths under `serviceUrls` start with `/RESTAdapter` and can be overridden if the gateway requires a prefix.
+
+Local journey tests require stubs that serve these HIP responses.
+
+| Operation | HTTP status | Body |
+| --- | --- | --- |
+| File AFT return (#1538) | 201 | `success` object with `processingDate` and optional `formBundleNumber` |
+| Get AFT details (#1539) | 200 | `success` object with `submitterId` in the declaration for both PSA and PSP |
+| Get scheme and PSA financial statements (#1590 and #1591) | 200 | Non-empty `success` array of statements for `dataset=maximum` |
+
+Run `sbt "testOnly connectors.AFTConnectorSpec connectors.FinancialStatementConnectorSpec"` to check the HTTP requests and responses locally using WireMock.
 
 ## Enrolments
 There are several different options for enrolling through the auth login stub. In order to enrol as a dummy user to access the platform for local development and testing purposes, the following details must be entered on the auth login page.

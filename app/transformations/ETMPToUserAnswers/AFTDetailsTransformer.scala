@@ -67,12 +67,11 @@ class AFTDetailsTransformer @Inject()(
       (__ \ Symbol("aftDeclarationDetails")).readNullable(
         ((__ \ Symbol("submitterDetails") \ Symbol("submitterType")).json.copyFrom((__ \ Symbol("submittedBy")).json.pick) and
           (__ \ Symbol("submitterDetails") \ Symbol("submitterName")).json.copyFrom((__ \ Symbol("submitterName")).json.pick) and
-
+          (__ \ Symbol("submitterDetails") \ Symbol("submitterID")).json.copyFrom((__ \ Symbol("submitterId")).json.pick) and
           (__ \ Symbol("submittedBy")).read[String].flatMap {
             case "PSP" =>
-              ((__ \ Symbol("submitterDetails") \ Symbol("submitterID")).json.copyFrom((__ \ Symbol("submitterId")).json.pick) and
-                (__ \ Symbol("submitterDetails") \ Symbol("authorisingPsaId")).json.copyFrom((__ \ Symbol("psaId")).json.pick)).reduce: Reads[JsObject]
-            case _ => (__ \ Symbol("submitterDetails") \ Symbol("submitterID")).json.copyFrom((__ \ Symbol("submitterID")).json.pick)
+              (__ \ Symbol("submitterDetails") \ Symbol("authorisingPsaId")).json.copyFrom((__ \ Symbol("psaId")).json.pick)
+            case _ => doNothing
           }).reduce: Reads[JsObject]
       ).map {
         _.getOrElse(Json.obj())

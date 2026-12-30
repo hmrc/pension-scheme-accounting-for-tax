@@ -43,16 +43,19 @@ class FinancialStatementConnector @Inject()(
 
   private val logger = Logger(classOf[FinancialStatementConnector])
 
+  private def noRecords(response: HttpResponse): Boolean =
+    response.status == NOT_FOUND ||
+      (response.status == UNPROCESSABLE_ENTITY && hipErrorCode(response, "errors").contains("114"))
+
   def getPsaFS(psaId: String)
               (implicit headerCarrier: HeaderCarrier, ec: ExecutionContext, request: RequestHeader): Future[PsaFS] = {
 
-    implicit val hc: HeaderCarrier = headerCarrier.withExtraHeaders(headers = headerUtils.integrationFrameworkHeader *)
-
-    val url = s"${config.psaFinancialStatementMaxUrl.format(psaId)}"
+    val statementUrl = url"${config.psaFinancialStatementMaxUrl}/$psaId?dataset=maximum"
 
     httpClient2
-      .get(url"$url")(hc)
-      .transform(_.withRequestTimeout(config.ifsTimeout))
+      .get(statementUrl)
+      .setHeader(headerUtils.hipHeaders *)
+      .transform(_.withRequestTimeout(config.hipTimeout))
       .execute[HttpResponse]
       .map { response =>
         response.status match {
@@ -68,13 +71,13 @@ class FinancialStatementConnector @Inject()(
               case JsError(errors) =>
                 throw JsResultException(errors)
             }
-          case NOT_FOUND =>
+          case _ if noRecords(response) =>
             PsaFS(
               inhibitRefundSignal = false,
               seqPsaFSDetail = Seq.empty[PsaFSDetail]
             )
           case _ =>
-            handleErrorResponse("GET", url)(response)
+            handleErrorResponse("GET", statementUrl.toString)(response)
         }
       } andThen financialInfoAuditService.sendPsaFSAuditEvent(psaId)
   }
@@ -103,7 +106,7 @@ class FinancialStatementConnector @Inject()(
 
   private def setSchemeFsToCache(pstr: String, cacheKey: String)
                                 (implicit headerCarrier: HeaderCarrier, ec: ExecutionContext, request: RequestHeader): Future[SchemeFS] = {
-    logger.warn(s"Cache missing for getSchemeFS. Fetching from IFS for CacheKey: $cacheKey")
+    logger.warn(s"Cache missing for getSchemeFS. Fetching from HIP for CacheKey: $cacheKey")
     getSchemeFSCall(pstr).flatMap { result =>
       val jsonResult = Json.toJson(result)
       cache.save(cacheKey, jsonResult).map { _ =>
@@ -121,16 +124,14 @@ class FinancialStatementConnector @Inject()(
 
   private def getSchemeFSCall(pstr: String)
                              (implicit headerCarrier: HeaderCarrier, ec: ExecutionContext, request: RequestHeader): Future[SchemeFS] = {
-    implicit val hc: HeaderCarrier = headerCarrier.withExtraHeaders(headers = headerUtils.integrationFrameworkHeader *)
-
     val reads: Reads[SchemeFS] = SchemeFS.rdsSchemeFSMax
 
-    val url = s"${config.schemeFinancialStatementMaxUrl.format(pstr)}"
+    val statementUrl = url"${config.schemeFinancialStatementMaxUrl}/$pstr?dataset=maximum"
 
     httpClient2
-      .get(url"$url")(hc)
-      .setHeader(headerUtils.integrationFrameworkHeader *)
-      .transform(_.withRequestTimeout(config.ifsTimeout))
+      .get(statementUrl)
+      .setHeader(headerUtils.hipHeaders *)
+      .transform(_.withRequestTimeout(config.hipTimeout))
       .execute[HttpResponse].map { response =>
         response.status match {
           case OK =>
@@ -146,13 +147,13 @@ class FinancialStatementConnector @Inject()(
               case JsError(errors) =>
                 throw JsResultException(errors)
             }
-          case NOT_FOUND =>
+          case _ if noRecords(response) =>
             SchemeFS(
               inhibitRefundSignal = false,
               seqSchemeFSDetail = Seq.empty[SchemeFSDetail]
             )
           case _ =>
-            handleErrorResponse("GET", url)(response)
+            handleErrorResponse("GET", statementUrl.toString)(response)
         }
       } andThen financialInfoAuditService.sendSchemeFSAuditEvent(pstr)
 

@@ -29,6 +29,7 @@ trait WireMockHelper extends BeforeAndAfterAll with BeforeAndAfterEach {
   protected val server: WireMockServer = new WireMockServer(wireMockConfig().dynamicPort())
 
   protected def portConfigKey: String
+  protected def additionalConfig: Map[String, Any] = Map.empty
 
   protected lazy val app: Application =
     new GuiceApplicationBuilder()
@@ -38,6 +39,7 @@ trait WireMockHelper extends BeforeAndAfterAll with BeforeAndAfterEach {
         "metrics.enabled" -> false,
         "ifs.timeout" -> "1s"
       )
+      .configure(additionalConfig)
       .overrides(bindings *)
       .build()
 

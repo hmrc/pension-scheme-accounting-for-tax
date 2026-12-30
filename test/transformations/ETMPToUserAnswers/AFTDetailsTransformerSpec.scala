@@ -18,7 +18,7 @@ package transformations.ETMPToUserAnswers
 
 import org.scalatest.OptionValues
 import org.scalatest.freespec.AnyFreeSpec
-import play.api.libs.json.Json
+import play.api.libs.json.{JsObject, Json}
 import transformations.generators.AFTETMPResponseGenerators
 
 import java.time.LocalDate
@@ -34,13 +34,31 @@ class AFTDetailsTransformerSpec extends AnyFreeSpec with AFTETMPResponseGenerato
   private val chargeETransformer = new ChargeETransformer
   private val chargeFTransformer = new ChargeFTransformer
   private val chargeGTransformer = new ChargeGTransformer
+  private val transformer = new AFTDetailsTransformer(chargeATransformer, chargeBTransformer, chargeCTransformer,
+    chargeDTransformer, chargeETransformer, chargeFTransformer, chargeGTransformer)
 
   "An AFT Details Transformer" - {
-    "must transform from ETMP Get Details API Format to UserAnswers format" in {
-      val transformer = new AFTDetailsTransformer(chargeATransformer, chargeBTransformer, chargeCTransformer,
-        chargeDTransformer, chargeETransformer, chargeFTransformer, chargeGTransformer)
+    "must transform a PSP return with its authorising PSA ID into UserAnswers format" in {
       val transformedUserAnswersJson = etmpResponseJson.transform(transformer.transformToUserAnswers).asOpt.value
       transformedUserAnswersJson.mustBe(userAnswersJson)
+    }
+
+    "must read submitterId for a PSA and write submitterID without an authorising PSA ID" in {
+      val response = etmpResponseJson.as[JsObject] ++ Json.obj(
+        "aftDeclarationDetails" -> Json.obj(
+          "submittedBy" -> "PSA",
+          "submitterId" -> "A0003450",
+          "submitterName" -> "Test Administrator"
+        )
+      )
+
+      val answers = response.transform(transformer.transformToUserAnswers).asOpt.value
+      (answers \ "submitterDetails").as[JsObject].mustBe(Json.obj(
+        "submitterType" -> "PSA",
+        "submitterID" -> "A0003450",
+        "submitterName" -> "Test Administrator",
+        "receiptDate" -> "2016-12-17"
+      ))
     }
 
     "must tranform a datetime to localdate" in {

@@ -24,12 +24,25 @@ import models.AFTSubmitterDetails._
 
 class AFTSubmitterDetailsTest extends PlaySpec {
 
-  "readAftDetailsFromIF" must {
-    "transform valid JSON into an AFTSubmitterDetails instance" in {
+  "readAftDetailsFromHip" must {
+    "read a PSA submitter for the return history" in {
+      val details = Json.obj(
+        "aftDetails" -> Json.obj("receiptDate" -> "2016-12-17T09:30:47Z"),
+        "aftDeclarationDetails" -> Json.obj(
+          "submittedBy" -> "PSA",
+          "submitterId" -> "A0003450",
+          "submitterName" -> "Test Administrator"
+        )
+      )
+
+      details.as(readAftDetailsFromHip) mustBe
+        AFTSubmitterDetails("PSA", "Test Administrator", "A0003450", None, LocalDate.of(2016, 12, 17))
+    }
+
+    "read a PSP submitter for the return history" in {
       val aftDetailsJson = Json.parse(
         """
           |{
-          |  "processingDate": "2016-12-17T09:32:47Z",
           |  "schemeDetails": {
           |    "pstr": "24000041IN",
           |    "schemeName": "Open Scheme Overview API Test 2"
@@ -156,7 +169,7 @@ class AFTSubmitterDetailsTest extends PlaySpec {
         """.stripMargin)
 
 
-      val result = aftDetailsJson.validate[AFTSubmitterDetails](readAftDetailsFromIF)
+      val result = aftDetailsJson.validate[AFTSubmitterDetails](readAftDetailsFromHip)
 
       result.mustBe(JsSuccess(
         AFTSubmitterDetails(
